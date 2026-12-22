@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "QReader",
+  "version": "1.0.0",
+  "description": "Finds QR codes on the current page and shows their values. Everything happens locally.",
+  "minimum_chrome_version": "116",
+  "permissions": ["activeTab", "scripting"],
+  "action": { "default_title": "Read QR codes on this page" },
+  "background": { "service_worker": "background.js" },
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:"
+  }
+}
