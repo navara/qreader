@@ -3,7 +3,7 @@
 A Chrome extension that finds the QR codes on the current page and shows what is in them, so you can copy the values. Made for setting up two-factor codes in a
 desktop authenticator app that cannot scan the screen. Everything happens in your browser; nothing is stored or sent anywhere.
 
-Works in Chrome and other Chromium browsers, version 116 or later.
+Works in Chrome and other Chromium browsers, version 130 or later.
 
 ## Use
 

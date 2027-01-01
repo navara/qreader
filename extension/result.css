@@ -14,9 +14,11 @@ button { font: inherit; color: inherit; text-align: left; cursor: pointer; backg
 button:hover, .card[aria-current=true] { background: var(--tint); }
 .card { display: flex; gap: 10px; align-items: center; width: 100%; margin-bottom: 6px; padding: 8px; border-color: var(--line); }
 .card[aria-current=true] { border-color: Highlight; }
-.card img { width: 56px; height: 56px; flex: none; }
+.card canvas { width: 56px; height: 56px; flex: none; }
 .card span { min-width: 0; }
-.card b, .card small { display: block; }
+.card b, .card small, .card em { display: block; }
+.card em { font-size: 12px; opacity: 0.8; }
+#warning { margin: 0 0 12px; padding: 6px 10px; border-left: 3px solid #c77700; }
 .card small { display: -webkit-box; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 table { width: 100%; border-collapse: collapse; }
 th, td { padding: 4px 8px 4px 0; border-top: 1px solid var(--line); text-align: left; vertical-align: top; }

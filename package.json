@@ -1,6 +1,6 @@
 {
   "name": "qreader",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "QReader, a Chrome extension that finds QR codes on the current page and shows their values; loaded unpacked from extension/",
   "license": "GPL-3.0-or-later",
@@ -12,6 +12,10 @@
     "test:browser": "node test/browser.js",
     "test:browser:codes": "node test/browser.js codes",
     "test:browser:none": "node test/browser.js none",
+    "test:browser:hostile": "node test/browser.js hostile",
+    "test:browser:noise": "node test/browser.js noise",
+    "test:browser:tabs": "node test/browser.js tabs",
+    "test:browser:incognito": "node test/browser.js incognito",
     "pack": "node tools/pack.cjs"
   },
   "devDependencies": {

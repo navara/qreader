@@ -2,6 +2,28 @@
 
 Notes for users of each release: what to do before updating, what is new, what behaves differently, what was fixed, known problems.
 
+## 1.0.1 (unreleased)
+
+Fixes from a security and bug review. Needs Chrome 130 or later, because older versions split two-factor codes wrongly.
+
+### New
+
+- A card says when its code comes from an embedded frame or may not be visible on the page. Such hidden codes are listed last and never selected first.
+- The window says when embedded frames from other sites could only be read where visible.
+
+### Behaves differently
+
+- A scan stops after 30 seconds and says how much of the page it checked. The window stays usable in the meantime.
+- In incognito, the result window opens in incognito too.
+
+### Fixed
+
+- Switching tabs right after the click could list a code from the other tab.
+- Nothing happened on a page that never finished loading.
+- One unusual image or form on the page could end the scan early.
+- Long numbers in JSON were rounded, the last field of some Wi-Fi codes was missing, and separate lines could be joined into one address.
+- Repeated values in a two-factor code are all shown, and text that is not UTF-8 is no longer cut off.
+
 ## 1.0.0 (2027-01-01)
 
 First version, for Chrome and other Chromium browsers.

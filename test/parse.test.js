@@ -48,6 +48,31 @@ test("vCard lines", () => {
   assert.equal(rows("BEGIN:VCARD\r\nFN:Jan Novak\r\nTEL;TYPE=CELL:+420123\r\nEND:VCARD")["TEL;TYPE=CELL"], "+420123");
 });
 
+test("JSON numbers keep their source text", () => {
+  assert.deepEqual(rows('{"id":12345678901234567890,"v":1.0}'), { id: "12345678901234567890", v: "1.0" });
+});
+
+test("Wi-Fi without a closing semicolon", () => {
+  assert.deepEqual(rows("WIFI:T:WPA;S:net;P:pass"), { Security: "WPA", Network: "net", Password: "pass" });
+});
+
+test("otpauth: first of repeated values wins, the rest stays visible", () => {
+  const got = rows("otpauth://totp/Label:me?secret=AAAA&secret=BBBB&issuer=Other#note");
+  assert.equal(got.Secret, "AAAA");
+  assert.equal(got["secret (repeated)"], "BBBB");
+  assert.equal(got.Issuer, "Other");
+  assert.equal(got["Issuer in the label"], "Label");
+  assert.equal(got.Fragment, "note");
+});
+
+test("otpauth with plain spaces in the label", () => {
+  assert.equal(rows("otpauth://totp/Big Co:me?secret=ABC").Issuer, "Big Co");
+});
+
+test("lines are never glued into one URL", () => {
+  for (const text of ["https://a.example/p\nsecond line", "https://a.example/p\nhttps://b.example/q"]) assert.equal(parse(text), null, text);
+});
+
 test("plain or broken text is not split", () => {
   for (const text of ["hello world", "JBSWY3DPEHPK3PXP", "Note: buy milk", "{broken", "https://"]) assert.equal(parse(text), null, text);
 });
