@@ -2,7 +2,7 @@
 
 Notes for users of each release: what to do before updating, what is new, what behaves differently, what was fixed, known problems.
 
-## 1.0.0 (unreleased)
+## 1.0.0 (2027-01-01)
 
 First version, for Chrome and other Chromium browsers.
 
