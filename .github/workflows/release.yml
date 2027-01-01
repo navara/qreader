@@ -5,7 +5,8 @@ name: Release
 # The tag and the version's notes in CHANGELOG.md are checked, the unit tests run, the zip is built, and only if every step passes is the GitHub release
 # published with those notes, the zip and SHA256SUMS. The browser test (npm run test:browser) is not run here: it needs a full Chromium with the extension
 # loaded; run it locally before tagging.
-# Running it by hand (workflow_dispatch) is a dry run: everything but the release itself, with the zip kept as a workflow artifact. It needs the notes too.
+# Running it by hand (workflow_dispatch) is a dry run, also when a tag is chosen: everything but the release itself, with the zip kept as a workflow artifact.
+# It needs the notes too.
 on:
   push:
     tags: ["v*"]
@@ -77,7 +78,7 @@ jobs:
   # The only job that may write to the repository. It runs no code from the repository.
   publish:
     needs: build
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write
