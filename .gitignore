@@ -1,5 +1,8 @@
-node_modules/
 CLAUDE.md
 STATE.md
 STATE/
 STOP
+HANDOFF.md
+node_modules/
+.worktrees/
+dist/
