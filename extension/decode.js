@@ -1,4 +1,5 @@
-// Worker: gets an ImageBitmap, posts { code: { text, uncertain, thumbnail } } for each QR code as soon as it is found, then { done: true }.
+// Worker: gets { image: ImageBitmap, quick, deep }, posts { code: { text, uncertain, thumbnail, x, y } } for each QR code as soon as it is found, then
+// { done: true, blank }. x and y are the code's centre in fractions of the image; blank means that every pixel has the same colour.
 // It runs apart from the window because jsQR can take many seconds on a noisy picture; result.js stops the worker when it takes too long.
 import "./vendor/jsQR.js";
 
@@ -6,22 +7,28 @@ const MAX_CODES = 20;
 // The smallest QR code is 21 modules wide.
 const MIN_PIXELS = 21;
 
-self.onmessage = ({ data: image }) => {
+self.onmessage = ({ data: { image, quick, deep } }) => {
   const seen = new Set();
   const longest = Math.max(image.width, image.height);
+  let blank = false;
   if (Math.min(image.width, image.height) >= MIN_PIXELS) {
-    // jsQR misses some codes at one size and finds them at another. The smallest goes first because it is the fastest.
-    const sizes = [...new Set([400, 800, Math.min(longest, 2000)])];
+    // jsQR misses some codes at one size and finds them at another. The smallest is the fastest.
+    const sizes = [...new Set([...(quick ? [400] : []), ...(deep ? [800, Math.min(longest, 2000)] : [])])];
     let transparent = false;
-    for (const size of sizes) transparent = search(image, size, "white", seen) || transparent;
+    for (const size of sizes) {
+      const result = search(image, size, "white", seen);
+      transparent ||= result.transparent;
+      blank = result.blank;
+    }
     // White codes on a transparent background only show up on black.
     if (transparent) for (const size of sizes) search(image, size, "black", seen);
   }
   image.close();
-  self.postMessage({ done: true });
+  self.postMessage({ done: true, blank });
 };
+self.postMessage({ ready: true });
 
-// Posts the codes found at this size and returns whether the image has transparent pixels.
+// Posts the codes found at this size and returns whether the image has transparent pixels and whether it is blank.
 function search(image, size, background, seen) {
   const scale = size / Math.max(image.width, image.height);
   const margin = Math.round(size / 10);
@@ -35,6 +42,8 @@ function search(image, size, background, seen) {
   const { data } = ctx.getImageData(margin + 1, margin + 1, Math.max(1, width - 2), Math.max(1, height - 2));
   let transparent = false;
   for (let i = 3; i < data.length && !transparent; i += 4) transparent = data[i] < 255;
+  const colours = new Uint32Array(data.buffer);
+  const blank = colours.every((colour) => colour === colours[0]);
   ctx.globalCompositeOperation = "destination-over";
   ctx.fillStyle = background;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -50,13 +59,15 @@ function search(image, size, background, seen) {
     if (text && !seen.has(text)) {
       seen.add(text);
       const preview = thumbnail(canvas, [a, b, c, d]);
-      self.postMessage({ code: { text, uncertain, thumbnail: preview } }, [preview]);
+      const x = ((a.x + b.x + c.x + d.x) / 4 - margin) / width;
+      const y = ((a.y + b.y + c.y + d.y) / 4 - margin) / height;
+      self.postMessage({ code: { text, uncertain, thumbnail: preview, x, y } }, [preview]);
     }
     ctx.beginPath();
     for (const p of [a, b, c, d]) ctx.lineTo(p.x, p.y);
     ctx.fill();
   }
-  return transparent;
+  return { transparent, blank };
 }
 
 // jsQR leaves out byte segments that are not UTF-8. Those are read as Windows-1252, which may show some characters wrong.

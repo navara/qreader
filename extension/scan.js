@@ -1,7 +1,6 @@
 // Injected into every reachable frame. Lists the elements that may show a QR code; result.js then asks for their pixels one by one.
 (() => {
   const MIN_SIZE = 50;
-  const BIG = 1000 * 1000;
   const elements = [];
   const candidates = [];
   let foreignFrames = 0;
@@ -11,24 +10,30 @@
   const call = (name, el, ...args) => Element.prototype[name].call(el, ...args);
   const contains = (a, b) => Node.prototype.contains.call(a, b);
 
-  // The visible part of a rectangle in the top page's view, or null when it is outside it or above this frame is a page from another site.
-  const inTopView = ({ left, top, right, bottom }) => {
+  // Where a rectangle lies in the top page's view: crop is its visible part (null when there is none), left and top its full position.
+  // Above a page from another site nothing is known, so crop is null there too.
+  const inTopView = (rect) => {
+    let { left, top, right, bottom } = rect;
+    let dx = 0;
+    let dy = 0;
     for (let win = window; ; win = win.parent) {
       left = Math.max(left, 0);
       top = Math.max(top, 0);
       right = Math.min(right, win.innerWidth);
       bottom = Math.min(bottom, win.innerHeight);
-      if (right <= left || bottom <= top) return null;
-      // Fractions of the view, so zoom and display scaling do not matter.
+      const position = { left: rect.left + dx, top: rect.top + dy };
       if (win === win.top) {
-        return { x: left / win.innerWidth, y: top / win.innerHeight, w: (right - left) / win.innerWidth, h: (bottom - top) / win.innerHeight };
+        if (right <= left || bottom <= top) return { crop: null, ...position };
+        // Fractions of the view, so zoom and display scaling do not matter.
+        const crop = { x: left / win.innerWidth, y: top / win.innerHeight, w: (right - left) / win.innerWidth, h: (bottom - top) / win.innerHeight };
+        return { crop, ...position };
       }
       const frame = win.frameElement;
-      if (!frame) return null;
+      if (!frame) return { crop: null, ...position };
       const outer = call("getBoundingClientRect", frame);
-      const dx = outer.left + frame.clientLeft;
-      const dy = outer.top + frame.clientTop;
-      [left, right, top, bottom] = [left + dx, right + dx, top + dy, bottom + dy];
+      const x = outer.left + frame.clientLeft;
+      const y = outer.top + frame.clientTop;
+      [left, right, top, bottom, dx, dy] = [left + x, right + x, top + y, bottom + y, dx + x, dy + y];
     }
   };
 
@@ -59,34 +64,28 @@
     const rect = call("getBoundingClientRect", el);
     if (rect.width < MIN_SIZE || rect.height < MIN_SIZE) return;
     const readable = call("matches", el, "img, input[type=image], canvas");
-    const isFrame = call("matches", el, "iframe, frame");
+    const isFrame = call("matches", el, "iframe, frame, object, embed");
     // Some sites build the code from table cells or divs: a square with at least 21 rows, the smallest QR size.
     const grid = Reflect.get(Element.prototype, "childElementCount", el) >= 21 && Math.abs(rect.width / rect.height - 1) < 0.05;
-    const drawn = grid || isFrame || call("matches", el, "svg, embed, object, video") || getComputedStyle(el).backgroundImage.includes("url(");
+    const drawn = grid || isFrame || call("matches", el, "svg, video") || getComputedStyle(el).backgroundImage.includes("url(");
     if (!readable && !drawn) return;
 
-    const foreign = isFrame && !el.contentDocument;
+    // An embed gives access to its document only when that is an SVG; an object without contentWindow shows an image.
+    const foreign = isFrame && !(el.localName === "embed" ? el.getSVGDocument() : el.contentDocument || (el.localName === "object" && !el.contentWindow));
     if (foreign) foreignFrames++;
-    const crop = inTopView(rect);
+    const { crop, left: x, top: y } = inTopView(rect);
     const full = crop && Math.abs(crop.w * top.innerWidth - rect.width) < 1 && Math.abs(crop.h * top.innerHeight - rect.height) < 1;
     candidates.push({
       index: elements.push(el) - 1,
       readable,
       canvas: el.localName === "canvas",
-      big: (el.naturalWidth || rect.width) * (el.naturalHeight || rect.height) > BIG,
       crop,
       whole: !!full,
       hidden: !visibleFrame || !shown(el) || covered(el, rect),
-      frame: foreign ? hostOf(el.src) : window === window.top ? null : hostOf(location.href),
-      rect: [rect.left, rect.top],
+      frame: isFrame,
+      foreign,
+      position: [x, y],
     });
-  };
-  const hostOf = (url) => {
-    try {
-      return new URL(url, location.href).host || "this page";
-    } catch {
-      return "unknown address";
-    }
   };
 
   const visit = (root) => {
@@ -123,12 +122,14 @@
     }
   };
   const moved = () => candidates.filter((c) => {
-    const rect = call("getBoundingClientRect", elements[c.index]);
-    return Math.abs(rect.left - c.rect[0]) > 1 || Math.abs(rect.top - c.rect[1]) > 1;
+    const { left, top } = inTopView(call("getBoundingClientRect", elements[c.index]));
+    return Math.abs(left - c.position[0]) > 1 || Math.abs(top - c.position[1]) > 1;
   }).map((c) => c.index);
 
-  // Each click gets its own entry, so an earlier result window never reads the elements of a later scan. result.js deletes it when done.
+  // Each click gets its own entry, so an earlier result window never reads the elements of a later scan. result.js deletes it when
+  // done, the timer when result.js never gets to it.
   const scan = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
   (globalThis.qreaderScans ??= {})[scan] = { pixels, moved };
+  setTimeout(() => delete globalThis.qreaderScans[scan], 120000);
   return { scan, candidates, foreignFrames, failed };
 })();

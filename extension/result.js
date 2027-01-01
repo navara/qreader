@@ -2,10 +2,16 @@ import { parse } from "./parse.js";
 
 // Limits in milliseconds, so a page with huge or noisy pictures cannot keep the window busy for long.
 const TOTAL_LIMIT = 30000;
-const ELEMENT_LIMIT = { min: 500, max: 5000 };
+const QUICK_LIMIT = 15000;
+const STEP = { min: 120, max: 5000 };
+
+// Where a code was found, best first. Cards are sorted by this, and a HIDDEN code is never selected by itself.
+const PLACE = { PAGE: 0, FRAME: 1, OFF_SCREEN: 2, HIDDEN: 3 };
+const PLACE_TEXT = ["", "In an embedded frame", "Outside the visible part of the page", "May not be visible on the page"];
 
 const $ = (id) => document.getElementById(id);
-const seen = new Set();
+const cards = new Map();
+let chosen = false;
 let decoder;
 
 scan().catch((e) => ($("status").textContent = `Scan failed: ${e.message}`)).finally(() => decoder?.terminate());
@@ -15,38 +21,46 @@ async function scan() {
   if (!job) throw new Error("this result is gone, click the QReader button on the page again.");
   if (!job.screenshot && !job.frames.length) throw new Error(`this page cannot be read (${job.scanError ?? job.screenshotError})`);
 
-  const screenshot = job.screenshot && (await loadImage(job.screenshot));
-  const steps = plan(job, screenshot);
-  const deadline = Date.now() + TOTAL_LIMIT;
-  let done = 0;
-  let unchecked = 0;
-  for (const step of steps) {
-    const left = deadline - Date.now();
-    if (left <= 0) break;
-    $("status").textContent = `Checking ${done + 1} of ${steps.length}, found ${seen.size}`;
-    const limit = Math.min(Math.max(left / (steps.length - done), ELEMENT_LIMIT.min), ELEMENT_LIMIT.max);
-    // One element that cannot be read must not end the scan.
-    const complete = await checkElement(job.tabId, step, screenshot, limit).catch(() => false);
-    if (!complete) unchecked++;
-    done++;
+  const view = job.screenshot && (await loadImage(job.screenshot));
+  const candidates = job.frames.flatMap(({ frameId, scan, candidates }) => candidates.map((c) => ({ ...c, tabId: job.tabId, frameId, scan })));
+  const page = { view, frames: candidates.filter((c) => c.frame && c.crop) };
+  const start = Date.now();
+
+  // First a quick look at all that the screenshot shows, so that slow pictures cannot keep a visible code from being read.
+  if (view) {
+    const onScreen = candidates.filter((c) => c.crop);
+    await findInView(page, {}, { quick: true, deep: true }, STEP.max);
+    await eachWithin(onScreen, start + QUICK_LIMIT, async (c, limit) => {
+      const result = await findInView(page, c, { quick: true }, limit);
+      c.quickDone = result.complete;
+      c.found = result.texts.length > 0;
+    });
   }
+  // Then every element thoroughly: what is on the screen, the rest of the page, and last what the page hides.
+  const rank = (c) => (c.hidden ? 2 : c.crop ? 0 : 1);
+  const sorted = candidates.toSorted((a, b) => rank(a) - rank(b));
+  let unchecked = 0;
+  const done = await eachWithin(sorted, start + TOTAL_LIMIT, async (c, limit) => {
+    // One element that cannot be read must not end the scan.
+    if (!(await checkElement(page, c, limit).catch(() => false))) unchecked++;
+  });
   for (const { frameId, scan } of job.frames) release(job.tabId, frameId, scan);
 
-  $("status").textContent = seen.size ? `Found ${seen.size} QR code${seen.size > 1 ? "s" : ""}` : "No QR code found on this page.";
-  const notes = describe(job, steps.length, done, unchecked);
+  $("status").textContent = cards.size ? `Found ${cards.size} QR code${cards.size > 1 ? "s" : ""}` : "No QR code found on this page.";
+  const notes = describe(job, sorted.length, done, unchecked);
   $("note").textContent = notes.join(" ");
   $("note").hidden = !notes.length;
 }
 
-// What the user sees comes first: visible elements, then the whole view (codes built from plain HTML), then the rest of the page, and last what the page hides.
-function plan(job, screenshot) {
-  const all = job.frames.flatMap(({ frameId, scan, candidates }) => candidates.map((c) => ({ ...c, frameId, scan })));
-  const rank = (c) => (c.hidden ? 8 : c.crop ? 0 : 4) + (c.frame ? 2 : 0) + (c.big ? 1 : 0);
-  const view = { view: true, crop: { x: 0, y: 0, w: 1, h: 1 }, whole: true };
-  const sorted = all.toSorted((a, b) => rank(a) - rank(b));
-  const split = sorted.findIndex((c) => rank(c) >= 4);
-  if (screenshot) sorted.splice(split < 0 ? sorted.length : split, 0, view);
-  return sorted;
+// Runs the action on each item until the deadline, giving each its share of the time that is left. Returns how many were done.
+async function eachWithin(items, deadline, action) {
+  for (const [i, item] of items.entries()) {
+    const left = deadline - Date.now();
+    if (left <= 0) return i;
+    $("status").textContent = `Checking ${i + 1} of ${items.length}, found ${cards.size}`;
+    await action(item, Math.min(Math.max(left / (items.length - i), STEP.min), STEP.max));
+  }
+  return items.length;
 }
 
 function describe(job, total, done, unchecked) {
@@ -55,28 +69,51 @@ function describe(job, total, done, unchecked) {
   const notes = [];
   if (job.scanError) notes.push(`Parts of this page could not be scanned (${job.scanError}), only what is visible was checked there.`);
   if (job.screenshotError) notes.push(`No screenshot of the page (${job.screenshotError}), so only plain images were checked.`);
-  if (done < total) notes.push(`Stopped after ${TOTAL_LIMIT / 1000} seconds: ${done} of ${total} page elements checked.`);
+  if (done < total) notes.push(`Stopped after ${TOTAL_LIMIT / 1000} seconds: ${done} of ${total} page elements fully checked.`);
   if (unchecked) notes.push(`Not fully checked: ${plural(unchecked, "page element")}. If a code is missing, scroll it into view and click QReader again.`);
-  if (foreign) notes.push(`Only the visible part of ${plural(foreign, "embedded frame")} from other sites could be read.`);
+  if (foreign) notes.push(`Only the visible part of ${plural(foreign, "embedded frame")} could be read.`);
   return notes;
 }
 
 // Returns false when the element was not completely covered.
-async function checkElement(tabId, step, screenshot, limit) {
-  const { crop, whole, readable, canvas } = step;
-  const origin = step.view ? "" : step.hidden ? "May not be visible on the page" : step.frame ? `In a frame from ${step.frame}` : "";
-  const report = (code) => addCard({ ...code, origin, hidden: !!step.hidden });
-  if (readable) {
-    const pixels = await readPixels(tabId, step);
+async function checkElement(page, c, limit) {
+  if (c.readable) {
+    const pixels = await readPixels(c);
     if (pixels) {
-      const result = await findCodes(await loadImage(pixels), undefined, limit, report);
-      // Some canvases (WebGL) read as blank, so an empty result is checked against the screenshot.
-      if (!canvas || result.found || !crop || !screenshot) return result.complete;
+      const result = await findCodes(await loadImage(pixels), undefined, { quick: true, deep: true }, limit);
+      for (const code of result.codes) addCard(code, await placeOf(page, c, code.text, limit));
+      // Some canvases (WebGL) read as blank although they show something, so those are checked in the screenshot.
+      if (!c.canvas || !result.blank) return result.complete;
     }
   }
-  if (!crop || !screenshot) return false;
-  const result = await findCodes(screenshot, crop, limit, report);
-  return result.complete && (whole || result.found > 0);
+  if (!c.crop || !page.view) return false;
+  const result = await findInView(page, c, { deep: true }, limit);
+  return c.quickDone && result.complete && ((c.whole && !c.hidden) || c.found || result.texts.length > 0);
+}
+
+// Where a code is that was read from an element's own pixels. The screenshot decides whether it can be seen: styles can hide an element in too many ways.
+async function placeOf(page, c, text, limit) {
+  const known = cards.get(text);
+  if (known && known.place < PLACE.OFF_SCREEN) return known.place;
+  if (c.crop && c.whole && page.view) {
+    await findInView(page, c, { deep: true }, limit);
+    return cards.get(text)?.place ?? PLACE.HIDDEN;
+  }
+  if (c.hidden) return PLACE.HIDDEN;
+  if (!c.crop) return PLACE.OFF_SCREEN;
+  return c.frameId ? PLACE.FRAME : PLACE.PAGE;
+}
+
+// Looks for codes in the element's part of the screenshot and adds their cards. A code inside a frame is labelled so, whichever element led to it.
+async function findInView(page, { crop = { x: 0, y: 0, w: 1, h: 1 } }, sizes, limit) {
+  const { codes, complete } = await findCodes(page.view, crop, sizes, limit);
+  for (const code of codes) {
+    const x = crop.x + code.x * crop.w;
+    const y = crop.y + code.y * crop.h;
+    const framed = page.frames.some(({ crop: f }) => x >= f.x && x <= f.x + f.w && y >= f.y && y <= f.y + f.h);
+    addCard(code, framed ? PLACE.FRAME : PLACE.PAGE);
+  }
+  return { complete, texts: codes.map((code) => code.text) };
 }
 
 async function loadImage(dataUrl) {
@@ -86,36 +123,41 @@ async function loadImage(dataUrl) {
   return img;
 }
 
-// Runs the decoder on a part of the image (crop is in fractions of it) and passes on each code. complete is false when it ran out of time or failed.
-async function findCodes(img, crop = { x: 0, y: 0, w: 1, h: 1 }, limit, report) {
+// Runs the decoder on a part of the image (crop is in fractions of it). complete is false when it ran out of time or failed; the codes found until then count.
+async function findCodes(img, crop = { x: 0, y: 0, w: 1, h: 1 }, sizes, limit) {
   const [x, y] = [Math.floor(crop.x * img.naturalWidth), Math.floor(crop.y * img.naturalHeight)];
   const [w, h] = [Math.ceil(crop.w * img.naturalWidth), Math.ceil(crop.h * img.naturalHeight)];
-  const bitmap = await createImageBitmap(img, x, y, Math.max(w, 1), Math.max(h, 1));
-  decoder ??= new Worker("decode.js", { type: "module" });
+  const image = await createImageBitmap(img, x, y, Math.max(w, 1), Math.max(h, 1));
+  decoder ??= await startDecoder();
   const worker = decoder;
-  let found = 0;
-  const complete = await new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(false), limit);
+  const codes = [];
+  const end = await new Promise((resolve) => {
+    const timer = setTimeout(resolve, limit);
     const finish = (value) => {
       clearTimeout(timer);
       resolve(value);
     };
-    worker.onerror = () => finish(false);
-    worker.onmessage = ({ data }) => {
-      if (data.done) return finish(true);
-      found++;
-      report(data.code);
-    };
-    worker.postMessage(bitmap, [bitmap]);
+    worker.onerror = () => finish();
+    worker.onmessage = ({ data }) => (data.done ? finish(data) : codes.push(data.code));
+    worker.postMessage({ image, ...sizes }, [image]);
   });
-  if (!complete) {
+  if (!end) {
     worker.terminate();
     decoder = null;
   }
-  return { complete, found };
+  return { complete: !!end, blank: !!end?.blank, codes };
 }
 
-async function readPixels(tabId, { frameId, scan, index }) {
+// Resolves once the worker has loaded, so its start does not count against an element's time.
+function startDecoder() {
+  const worker = new Worker("decode.js", { type: "module" });
+  return new Promise((resolve, reject) => {
+    worker.onmessage = () => resolve(worker);
+    worker.onerror = () => reject(new Error("the decoder did not start"));
+  });
+}
+
+async function readPixels({ tabId, frameId, scan, index }) {
   let timer;
   try {
     const read = chrome.scripting.executeScript({
@@ -124,7 +166,7 @@ async function readPixels(tabId, { frameId, scan, index }) {
       args: [scan, index],
       injectImmediately: true,
     });
-    const timeout = new Promise((resolve) => (timer = setTimeout(() => resolve([{ result: null }]), ELEMENT_LIMIT.max)));
+    const timeout = new Promise((resolve) => (timer = setTimeout(() => resolve([{ result: null }]), STEP.max)));
     const [{ result }] = await Promise.race([read, timeout]);
     return result;
   } catch {
@@ -145,11 +187,14 @@ function release(tabId, frameId, scan) {
   }).catch(() => {});
 }
 
-function addCard({ text, uncertain, thumbnail, origin, hidden }) {
-  if (seen.has(text)) return;
-  seen.add(text);
-  const parsed = parse(text);
+// A code seen in several places keeps its best one.
+function addCard({ text, uncertain, thumbnail }, place) {
+  const known = cards.get(text);
+  if (known && known.place <= place) return;
+  const selected = known?.card.hasAttribute("aria-current");
+  known?.card.remove();
 
+  const parsed = parse(text);
   const card = element("button", "card");
   card.type = "button";
   const image = element("canvas");
@@ -158,13 +203,19 @@ function addCard({ text, uncertain, thumbnail, origin, hidden }) {
   image.getContext("bitmaprenderer").transferFromImageBitmap(thumbnail);
   const label = element("span");
   label.append(element("b", "", parsed?.kind ?? "Text"), element("small", "", parsed?.title ?? text));
-  if (origin) label.append(element("em", "", origin));
+  if (PLACE_TEXT[place]) label.append(element("em", "", PLACE_TEXT[place]));
   card.append(image, label);
-  const show = () => select(card, text, parsed, [origin, uncertain && "Not UTF-8 text, some characters may be wrong"].filter(Boolean));
-  card.addEventListener("click", show);
-  $("cards").append(card);
-  // A code the page hides is never the one shown first.
-  if (!hidden && !document.querySelector(".card[aria-current]")) show();
+  const warnings = [PLACE_TEXT[place], uncertain && "Not UTF-8 text, some characters may be wrong"].filter(Boolean);
+  const show = () => select(card, text, parsed, warnings);
+  card.addEventListener("click", () => {
+    chosen = true;
+    show();
+  });
+  const next = [...cards.values()].filter((c) => c !== known && c.place > place).map((c) => c.card);
+  $("cards").insertBefore(card, [...$("cards").children].find((c) => next.includes(c)) ?? null);
+  cards.set(text, { card, place });
+  // Until the user picks a card, the best one found so far is shown.
+  if (selected || (!chosen && place < PLACE.HIDDEN && card === $("cards").firstElementChild)) show();
 }
 
 function select(card, text, parsed, warnings) {

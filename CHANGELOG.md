@@ -8,8 +8,9 @@ Fixes from a security and bug review. Needs Chrome 130 or later, because older v
 
 ### New
 
-- A card says when its code comes from an embedded frame or may not be visible on the page. Such hidden codes are listed last and never selected first.
-- The window says when embedded frames from other sites could only be read where visible.
+- A card says when its code is in an embedded frame, outside the visible part of the page, or may not be visible at all. Codes you can see come first, and a
+  hidden one is never selected by itself. A very small code may be marked as hidden by mistake.
+- The window says when embedded frames could only be read where visible.
 
 ### Behaves differently
 

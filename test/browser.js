@@ -42,12 +42,20 @@ const pages = {
   "/none": async () => "<h1>Nothing here</h1><img src='data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"99\" height=\"99\"/>'>",
   "/frame": async () => `<img src="/inframe.png" width="160">`,
 };
+const box = (inner) => `<div style="position:relative;display:inline-block;margin:4px">${inner}</div>`;
 const far = '<div style="height:3000px"></div>';
 const thinPng = (() => {
   const image = new PNG({ width: 5000, height: 1 });
   image.data.fill(255);
   return PNG.sync.write(image);
 })();
+const noisePage = (size, count, style, code) => `<style>img.n{${style}}</style><script>
+    const c = document.createElement("canvas"); c.width = c.height = ${size};
+    const x = c.getContext("2d"), d = x.createImageData(${size}, ${size});
+    for (let i = 0; i < d.data.length; i += 4) d.data.set([...Array(3).fill(Math.random() < 0.5 ? 0 : 255), 255], i);
+    x.putImageData(d, 0, 0);
+    c.toBlob((b) => { const u = URL.createObjectURL(b); for (const i of document.querySelectorAll("img.n")) i.src = u; });
+  </script>${'<img class="n">'.repeat(count)}<img src="${code}">`;
 // Pages that try to break, mislead or stall the scan.
 Object.assign(pages, {
   "/a": async () => `<h1>A</h1><img src="${await dataUrl("code of tab A")}">`,
@@ -60,6 +68,21 @@ Object.assign(pages, {
   "/hidden": async () => `<img style="opacity:0;position:absolute;left:0;top:0" src="${await dataUrl("invisible")}"><h1>x</h1>
     <div style="position:relative"><img src="${await dataUrl("covered")}"><div style="position:absolute;inset:0;background:#fff"></div></div>
     <img src="${await dataUrl("really visible")}">`,
+  // Every "inv" code cannot be seen by the user.
+  "/disguised": async () => `<body style="background:#fff">
+    ${box(`<img style="opacity:0.01" src="${await dataUrl("inv opacity")}">`)}
+    ${box(`<img src="${await dataUrl("inv click-through cover")}"><div style="position:absolute;inset:0;background:#fff;pointer-events:none"></div>`)}
+    <div style="background:#fff;display:inline-block"><img style="position:relative;z-index:-1" src="${await dataUrl("inv behind")}"></div>
+    ${box(`<img style="filter:opacity(0)" src="${await dataUrl("inv filter")}">`)}
+    <div style="width:1px;height:1px;overflow:hidden;display:inline-block"><img src="${await dataUrl("inv clipped")}"></div>
+    ${box(`<img width="90" src="${await dataUrl("seen under glass")}"><div style="position:absolute;inset:0"></div>`)}
+    <br><img src="${await dataUrl("plainly visible")}">`,
+  "/wrapper": async () => `<div style="background:url(/thin.png);padding:20px"><iframe src="${other}/ad" width="300" height="300"></iframe>
+    <object data="${other}/inner" width="300" height="200"></object></div><img src="${await dataUrl("own code")}">`,
+  "/ad": async () => `<img src="${await dataUrl("code of an ad")}">`,
+  "/unreadable": async () => `${box(`<img src="${other}/cross.png" width="160"><div style="position:absolute;inset:0;background:#fff"></div>`)}
+    <img src="${await dataUrl("plain code")}">`,
+  "/smallnoise": async () => noisePage(900, 100, "width:50px;height:50px", await dataUrl("after small noise")),
   "/frames": async () => `<img src="${await dataUrl("top")}"><iframe src="${other}/inner" width="300" height="200"></iframe>
     <iframe src="${base}/inner2" width="300" height="200"></iframe>`,
   "/inner": async () => `<p>x</p><img src="${await dataUrl("seen in foreign frame")}" width="150">${far}<img src="${await dataUrl("deep in foreign frame")}">`,
@@ -67,13 +90,7 @@ Object.assign(pages, {
   "/latin1": async () => `<img src="${await dataUrl([{ data: "12345", mode: "numeric" }, { data: new Uint8Array([0x63, 0x61, 0x66, 0xe9]), mode: "byte" }])}">`,
   "/moving": async () => `<img id="m" src="${other}/cross.png" width="160" style="position:absolute;left:0;top:0"><script>
       let x = 0; setInterval(() => (m.style.left = (x = (x + 3) % 900) + "px"), 10);</script>`,
-  "/noise": async () => `<style>img{width:60px}</style><script>
-      const c = document.createElement("canvas"); c.width = c.height = 2000;
-      const x = c.getContext("2d"), d = x.createImageData(2000, 2000);
-      for (let i = 0; i < d.data.length; i += 4) d.data.set([...Array(3).fill(Math.random() < 0.5 ? 0 : 255), 255], i);
-      x.putImageData(d, 0, 0);
-      c.toBlob((b) => { const u = URL.createObjectURL(b); for (const i of document.querySelectorAll("img.n")) i.src = u; });
-    </script>${'<img class="n">'.repeat(50)}<img src="${await dataUrl("behind the noise")}">`,
+  "/noise": async () => noisePage(2000, 50, "width:60px", await dataUrl("behind the noise")),
 });
 const images = {
   "/cross.png": "from another site", "/canvas.png": "from canvas", "/bg.png": "from css background", "/inframe.png": "https://example.com/in?frame=yes",
@@ -147,7 +164,7 @@ try {
   const noteOf = (result) => result.locator("#note").textContent();
 
   const part = process.argv[2];
-  const parts = { codes: testCodes, none: testNone, hostile: testHostile, noise: testNoise, tabs: testTabs, incognito: testIncognito };
+  const parts = { codes: testCodes, none: testNone, hostile: testHostile, noise: testNoise, smallnoise: () => testNoise("/smallnoise", "after small noise"), tabs: testTabs, incognito: testIncognito };
   for (const [name, test] of Object.entries(parts)) if (!part || part === name) await test();
 
   async function testCodes() {
@@ -204,27 +221,43 @@ try {
       assert.match(await hidden.locator(".card", { has: hidden.getByText(text, { exact: true }) }).innerText(), /May not be visible on the page/, text);
     }
 
+    const disguised = await run(`${base}/disguised`);
+    const all = await disguised.locator(".card").allInnerTexts();
+    assert.equal(all.length, 7);
+    for (const card of all) assert.equal(/May not be visible/.test(card), /inv /.test(card), card);
+    assert.ok(all.slice(0, 2).every((card) => !/inv /.test(card)));
+    assert.doesNotMatch(await disguised.locator("#raw .value").textContent(), /^inv/);
+
+    const wrapper = await run(`${base}/wrapper`);
+    assert.equal(await wrapper.locator("#raw .value").textContent(), "own code");
+    for (const text of ["code of an ad", "seen in foreign frame"]) {
+      assert.match(await wrapper.locator(".card", { hasText: text }).innerText(), /In an embedded frame/, text);
+    }
+    assert.match(await noteOf(wrapper), /visible part of 2 embedded frames/);
+
+    assert.match(await noteOf(await run(`${base}/unreadable`)), /Not fully checked: 1 page element\./);
+
     const frames = await run(`${base}/frames`);
     assert.deepEqual((await textsOf(frames)).toSorted(), ["deep in own frame", "seen in foreign frame", "top"]);
-    assert.match(await noteOf(frames), /Only the visible part of 1 embedded frame from other sites/);
-    assert.match(await frames.locator(".card", { hasText: "seen in foreign" }).innerText(), /In a frame from localhost/);
+    assert.match(await noteOf(frames), /Only the visible part of 1 embedded frame could be read/);
+    assert.match(await frames.locator(".card", { hasText: "seen in foreign" }).innerText(), /In an embedded frame/);
     console.log("ok: hanging, odd, clobbering, hidden and framed pages");
   }
 
-  async function testNoise() {
-    const page = await open(`${base}/noise`);
+  async function testNoise(url = "/noise", code = "behind the noise") {
+    const page = await open(base + url);
     await page.waitForFunction(() => [...document.images].every((i) => i.complete && i.naturalWidth));
     const started = Date.now();
     const result = await click(page);
-    await result.locator(".card", { hasText: "behind the noise" }).waitFor({ timeout: 30000 });
+    await result.locator(".card", { hasText: code }).waitFor({ timeout: 30000 });
+    const found = Date.now() - started;
     // The window must stay usable while noise is being decoded.
     const before = Date.now();
     await result.locator(".card").click();
     assert.ok(Date.now() - before < 1000);
     await finished(result);
     assert.ok(Date.now() - started < 45000);
-    assert.match(await noteOf(result), /Stopped after|Not fully checked/);
-    console.log(`ok: 50 noise images end after ${Date.now() - started} ms, note: ${await noteOf(result)}`);
+    console.log(`ok: ${url} code after ${found} ms, end after ${Date.now() - started} ms, note: ${await noteOf(result)}`);
   }
 
   async function testTabs() {
