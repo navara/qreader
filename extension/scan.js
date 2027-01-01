@@ -3,7 +3,10 @@
   const MIN_SIZE = 50;
   const elements = [];
   const candidates = [];
-  let foreignFrames = 0;
+  // Elements that let clicks through, which the hit test in covered() cannot see.
+  const clickThrough = [];
+  // Embedded documents other than those in <embed>, to compare with window.length.
+  let documents = 0;
   let failed = false;
 
   // A form control named "matches" hides that method of its form, so methods are taken from the prototypes.
@@ -61,18 +64,20 @@
   const visibleFrame = frameShown();
 
   const add = (el) => {
+    const embed = el.localName === "embed";
+    // An object without contentWindow shows an image.
+    const isFrame = embed || call("matches", el, "iframe, frame") || (el.localName === "object" && !!el.contentWindow);
+    if (isFrame && !embed && Node.prototype.getRootNode.call(el) === document) documents++;
     const rect = call("getBoundingClientRect", el);
     if (rect.width < MIN_SIZE || rect.height < MIN_SIZE) return;
+    const style = getComputedStyle(el);
+    if (style.pointerEvents === "none") clickThrough.push([el, rect]);
     const readable = call("matches", el, "img, input[type=image], canvas");
-    const isFrame = call("matches", el, "iframe, frame, object, embed");
     // Some sites build the code from table cells or divs: a square with at least 21 rows, the smallest QR size.
     const grid = Reflect.get(Element.prototype, "childElementCount", el) >= 21 && Math.abs(rect.width / rect.height - 1) < 0.05;
-    const drawn = grid || isFrame || call("matches", el, "svg, video") || getComputedStyle(el).backgroundImage.includes("url(");
+    const drawn = grid || isFrame || call("matches", el, "svg, video, object") || style.backgroundImage.includes("url(");
     if (!readable && !drawn) return;
 
-    // An embed gives access to its document only when that is an SVG; an object without contentWindow shows an image.
-    const foreign = isFrame && !(el.localName === "embed" ? el.getSVGDocument() : el.contentDocument || (el.localName === "object" && !el.contentWindow));
-    if (foreign) foreignFrames++;
     const { crop, left: x, top: y } = inTopView(rect);
     const full = crop && Math.abs(crop.w * top.innerWidth - rect.width) < 1 && Math.abs(crop.h * top.innerHeight - rect.height) < 1;
     candidates.push({
@@ -81,9 +86,12 @@
       canvas: el.localName === "canvas",
       crop,
       whole: !!full,
+      unshown: !visibleFrame || !shown(el),
       hidden: !visibleFrame || !shown(el) || covered(el, rect),
       frame: isFrame,
-      foreign,
+      // An embed gives access to its document only when that is an SVG.
+      foreign: isFrame && !(embed ? el.getSVGDocument() : el.contentDocument),
+      embed,
       position: [x, y],
     });
   };
@@ -102,6 +110,17 @@
     }
   };
   visit(document);
+
+  for (const c of candidates) {
+    // Without a document of its own an embed shows an image.
+    if (c.embed && window.length === documents) c.frame = c.foreign = false;
+    const el = elements[c.index];
+    const rect = call("getBoundingClientRect", el);
+    const [x, y] = [rect.left + rect.width / 2, rect.top + rect.height / 2];
+    c.maybeCovered = c.hidden || clickThrough.some(([other, r]) => x > r.left && x < r.right && y > r.top && y < r.bottom
+      && !contains(el, other) && !contains(other, el));
+  }
+  const foreignFrames = candidates.filter((c) => c.foreign).length;
 
   // Returns the element's pixels as a data URL, or null when the page may not read them (image from another site, not loaded).
   const pixels = (index) => {

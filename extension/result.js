@@ -22,8 +22,9 @@ async function scan() {
   if (!job.screenshot && !job.frames.length) throw new Error(`this page cannot be read (${job.scanError ?? job.screenshotError})`);
 
   const view = job.screenshot && (await loadImage(job.screenshot));
-  const candidates = job.frames.flatMap(({ frameId, scan, candidates }) => candidates.map((c) => ({ ...c, tabId: job.tabId, frameId, scan })));
-  const page = { view, frames: candidates.filter((c) => c.frame && c.crop) };
+  const candidates = job.frames.flatMap(({ frameId, scan, candidates }) => candidates
+    .map((c) => ({ ...c, tabId: job.tabId, frameId, scan, complete: false, texts: new Set() })));
+  const page = { view, frames: candidates.filter((c) => c.frame && c.crop && !c.unshown) };
   const start = Date.now();
 
   // First a quick look at all that the screenshot shows, so that slow pictures cannot keep a visible code from being read.
@@ -32,8 +33,8 @@ async function scan() {
     await findInView(page, {}, { quick: true, deep: true }, STEP.max);
     await eachWithin(onScreen, start + QUICK_LIMIT, async (c, limit) => {
       const result = await findInView(page, c, { quick: true }, limit);
-      c.quickDone = result.complete;
-      c.found = result.texts.length > 0;
+      c.complete = result.complete;
+      c.texts = new Set(result.texts);
     });
   }
   // Then every element thoroughly: what is on the screen, the rest of the page, and last what the page hides.
@@ -47,7 +48,7 @@ async function scan() {
   for (const { frameId, scan } of job.frames) release(job.tabId, frameId, scan);
 
   $("status").textContent = cards.size ? `Found ${cards.size} QR code${cards.size > 1 ? "s" : ""}` : "No QR code found on this page.";
-  const notes = describe(job, sorted.length, done, unchecked);
+  const notes = describe(job, done < sorted.length, unchecked + sorted.length - done);
   $("note").textContent = notes.join(" ");
   $("note").hidden = !notes.length;
 }
@@ -63,13 +64,13 @@ async function eachWithin(items, deadline, action) {
   return items.length;
 }
 
-function describe(job, total, done, unchecked) {
+function describe(job, stopped, unchecked) {
   const plural = (n, noun) => `${n} ${noun}${n > 1 ? "s" : ""}`;
   const foreign = job.frames.reduce((sum, f) => sum + f.foreignFrames, 0);
   const notes = [];
   if (job.scanError) notes.push(`Parts of this page could not be scanned (${job.scanError}), only what is visible was checked there.`);
   if (job.screenshotError) notes.push(`No screenshot of the page (${job.screenshotError}), so only plain images were checked.`);
-  if (done < total) notes.push(`Stopped after ${TOTAL_LIMIT / 1000} seconds: ${done} of ${total} page elements fully checked.`);
+  if (stopped) notes.push(`Stopped after ${TOTAL_LIMIT / 1000} seconds.`);
   if (unchecked) notes.push(`Not fully checked: ${plural(unchecked, "page element")}. If a code is missing, scroll it into view and click QReader again.`);
   if (foreign) notes.push(`Only the visible part of ${plural(foreign, "embedded frame")} could be read.`);
   return notes;
@@ -87,21 +88,26 @@ async function checkElement(page, c, limit) {
     }
   }
   if (!c.crop || !page.view) return false;
-  const result = await findInView(page, c, { deep: true }, limit);
-  return c.quickDone && result.complete && ((c.whole && !c.hidden) || c.found || result.texts.length > 0);
+  await lookCloser(page, c, limit);
+  return c.complete && ((c.whole && !c.maybeCovered) || c.texts.size > 0);
 }
 
 // Where a code is that was read from an element's own pixels. The screenshot decides whether it can be seen: styles can hide an element in too many ways.
 async function placeOf(page, c, text, limit) {
-  const known = cards.get(text);
-  if (known && known.place < PLACE.OFF_SCREEN) return known.place;
-  if (c.crop && c.whole && page.view) {
-    await findInView(page, c, { deep: true }, limit);
-    return cards.get(text)?.place ?? PLACE.HIDDEN;
-  }
-  if (c.hidden) return PLACE.HIDDEN;
-  if (!c.crop) return PLACE.OFF_SCREEN;
-  return c.frameId ? PLACE.FRAME : PLACE.PAGE;
+  const own = c.frameId ? PLACE.FRAME : PLACE.PAGE;
+  if (!c.crop) return c.hidden ? PLACE.HIDDEN : PLACE.OFF_SCREEN;
+  if (!page.view) return c.hidden ? PLACE.HIDDEN : own;
+  if (!c.texts.has(text)) await lookCloser(page, c, limit);
+  return c.texts.has(text) ? own : PLACE.HIDDEN;
+}
+
+// Decodes the element's part of the screenshot at the larger sizes, once per element however many codes it holds.
+async function lookCloser(page, c, limit) {
+  if (c.closer) return;
+  c.closer = true;
+  const result = await findInView(page, c, { deep: true }, limit);
+  c.complete &&= result.complete;
+  for (const text of result.texts) c.texts.add(text);
 }
 
 // Looks for codes in the element's part of the screenshot and adds their cards. A code inside a frame is labelled so, whichever element led to it.

@@ -82,6 +82,16 @@ Object.assign(pages, {
   "/ad": async () => `<img src="${await dataUrl("code of an ad")}">`,
   "/unreadable": async () => `${box(`<img src="${other}/cross.png" width="160"><div style="position:absolute;inset:0;background:#fff"></div>`)}
     <img src="${await dataUrl("plain code")}">`,
+  // The planted code is faint and over the edge or moving, the real one is further down.
+  "/edge": async () => `<img style="position:absolute;left:-3px;top:0;opacity:0.01" src="${await dataUrl("inv edge")}">
+    <img id="m" style="position:absolute;left:300px;top:0;opacity:0.01" src="${await dataUrl("inv moving")}">${far}<img src="${await dataUrl("real below")}">
+    <script>let x = 0; setInterval(() => (m.style.left = 300 + (x = (x + 3) % 300) + "px"), 10);</script>`,
+  "/ghost": async () => [["hidden", "visibility:hidden"], ["clear", "pointer-events:none"]].map(([name, style]) => box(`<img src="/${name}.png">
+    <iframe src="${other}/empty" style="position:absolute;inset:0;width:100%;height:100%;border:0;${style}"></iframe>`)).join(""),
+  "/empty": async () => "",
+  "/pictures": async () => `<object data="/hidden.png" width="160" height="160"></object><embed src="/clear.png" width="160" height="160">`,
+  "/unreadable2": async () => `${box(`<img src="${other}/cross.png" width="160">
+    <div style="position:absolute;inset:0;background:#fff;pointer-events:none"></div>`)}<img src="${await dataUrl("plain code")}">`,
   "/smallnoise": async () => noisePage(900, 100, "width:50px;height:50px", await dataUrl("after small noise")),
   "/frames": async () => `<img src="${await dataUrl("top")}"><iframe src="${other}/inner" width="300" height="200"></iframe>
     <iframe src="${base}/inner2" width="300" height="200"></iframe>`,
@@ -95,11 +105,14 @@ Object.assign(pages, {
 const images = {
   "/cross.png": "from another site", "/canvas.png": "from canvas", "/bg.png": "from css background", "/inframe.png": "https://example.com/in?frame=yes",
   "/shadow.png": "from shadow dom", "/unreachable.png": "off-screen from another site",
+  "/hidden.png": "code one", "/clear.png": "code two",
 };
 const server = http.createServer(async (req, res) => {
   // Responses that never end.
   if (req.url === "/hang") return res.setHeader("content-type", "text/html").write(`<img src="${await dataUrl("on hanging page")}">${" ".repeat(2000)}`);
-  if (req.url === "/hangframe") return res.setHeader("content-type", "text/html").end(`<img src="${await dataUrl("above hanging frame")}"><iframe src="/hang"></iframe>`);
+  if (req.url === "/hangframe") {
+    return res.setHeader("content-type", "text/html").end(`<img src="${await dataUrl("above hanging frame")}"><iframe src="/hang"></iframe>`);
+  }
   if (req.url === "/thin.png") return res.setHeader("content-type", "image/png").end(thinPng);
   if (pages[req.url]) return res.setHeader("content-type", "text/html").end(await pages[req.url]());
   if (images[req.url]) return res.setHeader("content-type", "image/png").end(await png(images[req.url]));
@@ -164,7 +177,10 @@ try {
   const noteOf = (result) => result.locator("#note").textContent();
 
   const part = process.argv[2];
-  const parts = { codes: testCodes, none: testNone, hostile: testHostile, noise: testNoise, smallnoise: () => testNoise("/smallnoise", "after small noise"), tabs: testTabs, incognito: testIncognito };
+  const parts = {
+    codes: testCodes, none: testNone, hostile: testHostile, noise: testNoise, smallnoise: () => testNoise("/smallnoise", "after small noise"),
+    tabs: testTabs, incognito: testIncognito,
+  };
   for (const [name, test] of Object.entries(parts)) if (!part || part === name) await test();
 
   async function testCodes() {
@@ -174,7 +190,7 @@ try {
     const texts = await textsOf(result);
     console.log(await result.locator("header").innerText());
     const expected = [secret, "from svg", "from html table", "white on transparent", '{"far":{"down":1}}', ...Object.values(images)]
-      .filter((text) => text !== images["/unreachable.png"]);
+      .filter((text) => ![images["/unreachable.png"], "code one", "code two"].includes(text));
     assert.deepEqual(texts.toSorted(), expected.toSorted());
     assert.match(await result.locator("#note").textContent(), /^Not fully checked: 1 page element\./);
 
@@ -235,7 +251,18 @@ try {
     }
     assert.match(await noteOf(wrapper), /visible part of 2 embedded frames/);
 
-    assert.match(await noteOf(await run(`${base}/unreadable`)), /Not fully checked: 1 page element\./);
+    for (const url of ["/unreadable", "/unreadable2"]) assert.match(await noteOf(await run(base + url)), /Not fully checked: 1 page element\./, url);
+
+    const edge = await run(`${base}/edge`);
+    assert.equal(await edge.locator("#raw .value").textContent(), "real below");
+    for (const text of ["inv edge", "inv moving"]) assert.match(await edge.locator(".card", { hasText: text }).innerText(), /May not be visible/, text);
+
+    for (const url of ["/ghost", "/pictures"]) {
+      const plain = await run(base + url);
+      assert.deepEqual((await textsOf(plain)).toSorted(), ["code one", "code two"], url);
+      assert.doesNotMatch(await plain.locator("#cards").innerText(), /frame/, url);
+      if (url === "/pictures") assert.equal(await noteOf(plain), "");
+    }
 
     const frames = await run(`${base}/frames`);
     assert.deepEqual((await textsOf(frames)).toSorted(), ["deep in own frame", "seen in foreign frame", "top"]);
@@ -257,6 +284,7 @@ try {
     assert.ok(Date.now() - before < 1000);
     await finished(result);
     assert.ok(Date.now() - started < 45000);
+    assert.match(await noteOf(result), /^Stopped after 30 seconds\. Not fully checked: \d+ page elements\.[^\d]*$/);
     console.log(`ok: ${url} code after ${found} ms, end after ${Date.now() - started} ms, note: ${await noteOf(result)}`);
   }
 
