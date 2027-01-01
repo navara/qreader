@@ -2,7 +2,7 @@
 
 Notes for users of each release: what to do before updating, what is new, what behaves differently, what was fixed, known problems.
 
-## 1.0.1 (unreleased)
+## 1.0.1 (2027-01-01)
 
 Fixes from a security and bug review. Needs Chrome 130 or later, because older versions split two-factor codes wrongly.
 
@@ -14,7 +14,7 @@ Fixes from a security and bug review. Needs Chrome 130 or later, because older v
 
 ### Behaves differently
 
-- A scan stops after 30 seconds and says how much of the page it checked. The window stays usable in the meantime.
+- A scan stops after 30 seconds and says how many page elements it did not fully check. The window stays usable in the meantime.
 - In incognito, the result window opens in incognito too.
 
 ### Fixed
@@ -24,6 +24,11 @@ Fixes from a security and bug review. Needs Chrome 130 or later, because older v
 - One unusual image or form on the page could end the scan early.
 - Long numbers in JSON were rounded, the last field of some Wi-Fi codes was missing, and separate lines could be joined into one address.
 - Repeated values in a two-factor code are all shown, and text that is not UTF-8 is no longer cut off.
+
+### Known problems
+
+- A code in an embedded frame smaller than 50 pixels is not marked as coming from a frame.
+- Pages with many small pictures can take longer to finish, but codes you can see are still listed first.
 
 ## 1.0.0 (2027-01-01)
 
